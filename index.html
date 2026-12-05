@@ -228,7 +228,7 @@ try { lastPos = JSON.parse(localStorage.getItem('dovevola-pos') || 'null'); } ca
 async function tryCombo(c, a, o, nm) {
   const u = SRC[c.i].u(a, o, nm);
   try {
-    const j = await getJSON(c.p ? wrapPx(c.p.t, u) : u);
+    const j = await getJSON(c.p ? wrapPx(c.p.t, u) : u, c.p ? 12000 : 8000);
     if (!j || typeof j !== 'object') throw new Error('risposta non valida');
     return {c, j};
   } catch (e) { throw new Error(label(c) + ': ' + e.message); }
@@ -244,8 +244,15 @@ async function poll() {
     if (good) { try { res = await tryCombo(good, a, o, nm); } catch (e) { errs.push(e.message); } }
     if (!res) { // prova tutte le altre strade insieme e tiene la prima che risponde
       const rest = combos().filter(c => !good || keyOf(c) !== keyOf(good));
-      try { res = await Promise.any(rest.map(c => tryCombo(c, a, o, nm))); }
-      catch (e) { for (const x of e.errors || [e]) errs.push(x.message); }
+      const direct = rest.filter(c => !c.p), viaPx = rest.filter(c => c.p);
+      if (direct.length) { // le richieste dirette falliscono subito se bloccate: si provano insieme
+        try { res = await Promise.any(direct.map(c => tryCombo(c, a, o, nm))); }
+        catch (e) { for (const x of e.errors || [e]) errs.push(x.message); }
+      }
+      for (const c of viaPx) { // i proxy uno alla volta, per non superare i loro limiti
+        if (res) break;
+        try { res = await tryCombo(c, a, o, nm); } catch (e) { errs.push(e.message); }
+      }
     }
     if (res) {
       const s = SRC[res.c.i];

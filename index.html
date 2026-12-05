@@ -190,28 +190,48 @@ const SRC = [
   {n: 'OpenSky', u: (a, o, nm) => { const dl = nm / 60, dg = dl / Math.cos(a * R);
     return `https://opensky-network.org/api/states/all?lamin=${(a - dl).toFixed(3)}&lomin=${(o - dg).toFixed(3)}&lamax=${(+a + dl).toFixed(3)}&lomax=${(+o + dg).toFixed(3)}`; }, p: opensky, ms: 12000},
   {n: 'adsb.lol', u: (a, o, nm) => `https://api.adsb.lol/v2/lat/${a}/lon/${o}/dist/${nm}`, p: readsb, ms: 5000}];
-const viaProxy = u => !cfg.px ? u : cfg.px.includes('{url}') ? cfg.px.replace('{url}', encodeURIComponent(u)) : cfg.px + u;
-async function getJSON(u, ms = 7000) {
+// Proxy pubblici, usati solo se il browser blocca le richieste dirette (CORS)
+const PUB = [
+  {n: 'allorigins', t: 'https://api.allorigins.win/raw?url={url}'},
+  {n: 'codetabs', t: 'https://api.codetabs.com/v1/proxy/?quest={url}'}];
+const wrapPx = (t, u) => t.includes('{url}') ? t.replace('{url}', encodeURIComponent(u)) : t + u;
+async function getJSON(u, ms = 8000) {
   const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
-  try { const r = await fetch(u, {signal: ac.signal}); if (!r.ok) throw new Error(r.status); return await r.json(); }
-  finally { clearTimeout(t); }
+  try {
+    const r = await fetch(u, {signal: ac.signal});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return JSON.parse(await r.text());
+  } catch (e) {
+    throw new Error(e.name === 'AbortError' ? 'tempo scaduto' : e instanceof SyntaxError ? 'risposta non valida' :
+      e.name === 'TypeError' ? 'bloccata dal browser' : e.message);
+  } finally { clearTimeout(t); }
 }
-let pollT = 0;
+function combos() { // tutte le combinazioni fonte + proxy, in ordine di preferenza
+  const px = cfg.px ? [{n: 'proxy', t: cfg.px}] : [null, ...PUB];
+  const out = [];
+  for (const p of px) for (let i = 0; i < SRC.length; i++) out.push({i, p});
+  return out;
+}
+let pollT = 0, good = null;
 async function poll() {
   clearTimeout(pollT);
   let wait = 8000;
   if (st.lat != null) {
-    const a = st.lat.toFixed(4), o = st.lon.toFixed(4), nm = Math.round(cfg.rad / 1.852);
-    const order = st.src >= 0 ? [st.src, ...SRC.keys()].filter((v, i, x) => x.indexOf(v) === i) : [...SRC.keys()];
+    // coordinate arrotondate a circa 1 km: bastano e non rivelano la posizione esatta
+    const a = st.lat.toFixed(2), o = st.lon.toFixed(2), nm = Math.round(cfg.rad / 1.852);
+    const list = combos(), order = good ? [good, ...list.filter(c => c.i !== good.i || c.p?.t !== good.p?.t)] : list;
+    const errs = [];
     let ok = false;
-    for (const i of order) {
+    for (const c of order) {
+      const s = SRC[c.i], u = s.u(a, o, nm);
       try {
-        const j = await getJSON(viaProxy(SRC[i].u(a, o, nm)));
-        st.planes = SRC[i].p(j); st.fetchedAt = Date.now(); st.src = i; st.srcName = SRC[i].n; st.err = '';
-        wait = SRC[i].ms; ok = true; break;
-      } catch (e) { /* prova la fonte successiva */ }
+        const j = await getJSON(c.p ? wrapPx(c.p.t, u) : u);
+        if (!j || typeof j !== 'object') throw new Error('risposta non valida');
+        st.planes = s.p(j); st.fetchedAt = Date.now(); st.srcName = s.n + (c.p ? ' via ' + c.p.n : ''); st.err = ''; st.errs = [];
+        good = c; wait = Math.max(s.ms, c.p ? 8000 : 0); ok = true; break;
+      } catch (e) { errs.push(s.n + (c.p ? ' via ' + c.p.n : '') + ': ' + e.message); }
     }
-    if (!ok) { st.err = 'nessuna fonte raggiungibile'; st.src = -1; }
+    if (!ok) { st.err = 'nessuna fonte raggiungibile'; st.errs = errs; good = null; wait = 15000; }
     chips();
   } else wait = 1500;
   pollT = setTimeout(poll, wait);
@@ -341,8 +361,18 @@ let lastCard = '', routeFor = '';
 function card() {
   const t = st.target, el = $('#target');
   $('#bFree').classList.toggle('hide', !st.locked);
+  if (!t && st.err && st.errs?.length) {
+    const key = 'err|' + st.errs.join();
+    if (lastCard !== key) {
+      lastCard = key;
+      el.innerHTML = `<p class="note" style="color:var(--ink);font-weight:600;margin-bottom:6px">Non riesco a scaricare i dati degli aerei.</p>
+        <p class="note" style="font-size:12px">${st.errs.map(esc).join('<br>')}</p>`;
+    }
+    return;
+  }
   if (!t) {
-    const msg = st.lat == null ? 'In attesa della posizione GPS…' : st.heading == null ? 'In attesa della bussola. Se resta così, apri la pagina da Chrome o Safari e consenti i sensori.' :
+    const msg = st.lat == null ? 'In attesa della posizione GPS…' : !st.srcName ? 'Scarico i dati degli aerei…'
+      : st.lat == null ? 'In attesa della posizione GPS…' : st.heading == null ? 'In attesa della bussola. Se resta così, apri la pagina da Chrome o Safari e consenti i sensori.' :
       view.length ? 'Punta il mirino verso un aereo, oppure scegline uno dalla lista.' : 'Nessun aereo trovato nel raggio impostato.';
     if (lastCard !== msg) { el.innerHTML = `<p class="note">${esc(msg)}</p>`; lastCard = msg; }
     return;
@@ -376,7 +406,7 @@ bind('#sCal', 'cal', '#vCal', v => (v > 0 ? '+' : '') + v + '°');
 bind('#sFov', 'fov', '#vFov', v => v + '°');
 bind('#sRad', 'rad', '#vRad', v => v + ' km');
 $('#sPx').value = cfg.px;
-$('#sPx').addEventListener('change', e => { cfg.px = e.target.value.trim(); saveCfg(); st.src = -1; poll(); });
+$('#sPx').addEventListener('change', e => { cfg.px = e.target.value.trim(); saveCfg(); good = null; poll(); });
 $('#bSet').addEventListener('click', () => $('#set').classList.remove('hide'));
 $('#bClose').addEventListener('click', () => { $('#set').classList.add('hide'); poll(); });
 

@@ -219,28 +219,42 @@ function combos() { // tutte le combinazioni fonte + proxy, in ordine di prefere
   for (const p of px) for (let i = 0; i < SRC.length; i++) out.push({i, p});
   return out;
 }
-let pollT = 0, good = null;
+const keyOf = c => c.i + '|' + (c.p ? c.p.n : '');
+const label = c => SRC[c.i].n + (c.p ? ' via ' + c.p.n : '');
+let pollT = 0, good = null, lastPos = null;
+// all'avvio riparte dalla fonte che ha funzionato l'ultima volta e dall'ultima posizione nota
+try { const k = localStorage.getItem('dovevola-src'); good = combos().find(c => keyOf(c) === k) || null; } catch (e) {}
+try { lastPos = JSON.parse(localStorage.getItem('dovevola-pos') || 'null'); } catch (e) {}
+async function tryCombo(c, a, o, nm) {
+  const u = SRC[c.i].u(a, o, nm);
+  try {
+    const j = await getJSON(c.p ? wrapPx(c.p.t, u) : u);
+    if (!j || typeof j !== 'object') throw new Error('risposta non valida');
+    return {c, j};
+  } catch (e) { throw new Error(label(c) + ': ' + e.message); }
+}
 async function poll() {
   clearTimeout(pollT);
-  let wait = 8000;
-  if (st.lat != null) {
+  let wait = 6000;
+  const lat = st.lat ?? lastPos?.lat, lon = st.lon ?? lastPos?.lon;
+  if (lat != null) {
     // coordinate arrotondate a circa 1 km: bastano e non rivelano la posizione esatta
-    const a = st.lat.toFixed(2), o = st.lon.toFixed(2), nm = Math.round(cfg.rad / 1.852);
-    const list = combos(), order = good ? [good, ...list.filter(c => c.i !== good.i || c.p?.t !== good.p?.t)] : list;
-    const errs = [];
-    let ok = false;
-    for (const c of order) {
-      const s = SRC[c.i], u = s.u(a, o, nm);
-      try {
-        const j = await getJSON(c.p ? wrapPx(c.p.t, u) : u);
-        if (!j || typeof j !== 'object') throw new Error('risposta non valida');
-        st.planes = s.p(j); st.fetchedAt = Date.now(); st.srcName = s.n + (c.p ? ' via ' + c.p.n : ''); st.err = ''; st.errs = [];
-        good = c; wait = Math.max(s.ms, c.p ? 8000 : 0); ok = true; break;
-      } catch (e) { errs.push(s.n + (c.p ? ' via ' + c.p.n : '') + ': ' + e.message); }
+    const a = lat.toFixed(2), o = lon.toFixed(2), nm = Math.round(cfg.rad / 1.852);
+    let res = null; const errs = [];
+    if (good) { try { res = await tryCombo(good, a, o, nm); } catch (e) { errs.push(e.message); } }
+    if (!res) { // prova tutte le altre strade insieme e tiene la prima che risponde
+      const rest = combos().filter(c => !good || keyOf(c) !== keyOf(good));
+      try { res = await Promise.any(rest.map(c => tryCombo(c, a, o, nm))); }
+      catch (e) { for (const x of e.errors || [e]) errs.push(x.message); }
     }
-    if (!ok) { st.err = 'nessuna fonte raggiungibile'; st.errs = errs; good = null; wait = 15000; }
+    if (res) {
+      const s = SRC[res.c.i];
+      st.planes = s.p(res.j); st.fetchedAt = Date.now(); st.srcName = label(res.c); st.err = ''; st.errs = [];
+      good = res.c; wait = Math.max(s.ms, res.c.p ? 6000 : 0);
+      try { localStorage.setItem('dovevola-src', keyOf(good)); } catch (e) {}
+    } else { st.err = 'nessuna fonte raggiungibile'; st.errs = errs; good = null; wait = 15000; }
     chips();
-  } else wait = 1500;
+  } else wait = 1000;
   pollT = setTimeout(poll, wait);
 }
 
@@ -281,6 +295,7 @@ function startGps() {
   if (!navigator.geolocation) { st.err = 'GPS non disponibile'; return chips(); }
   navigator.geolocation.watchPosition(p => {
     st.lat = p.coords.latitude; st.lon = p.coords.longitude; st.alt = p.coords.altitude || 0; st.acc = p.coords.accuracy;
+    try { localStorage.setItem('dovevola-pos', JSON.stringify({lat: +st.lat.toFixed(2), lon: +st.lon.toFixed(2)})); } catch (e) {}
     chips();
   }, () => { st.gpsErr = true; chips(); }, {enableHighAccuracy: true, maximumAge: 10000});
 }

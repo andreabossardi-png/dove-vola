@@ -198,6 +198,8 @@ const SRC = [
     return `https://opensky-network.org/api/states/all?lamin=${(a - dl).toFixed(3)}&lomin=${(o - dg).toFixed(3)}&lamax=${(+a + dl).toFixed(3)}&lomax=${(+o + dg).toFixed(3)}`; }, p: opensky, ms: 12000},
   {n: 'adsb.lol', u: (a, o, nm) => `https://api.adsb.lol/v2/lat/${a}/lon/${o}/dist/${nm}`, p: readsb, ms: 5000}];
 // Proxy pubblici, usati solo se il browser blocca le richieste dirette (CORS)
+// Proxy personale su Cloudflare (codice in proxy/worker.js), provato per primo
+const MINE = {n: 'Cloudflare', t: 'https://dove-vola-proxy.andrea-bossardi.workers.dev/?u={url}'};
 const PUB = [
   {n: 'allorigins', t: 'https://api.allorigins.win/raw?url={url}'},
   {n: 'codetabs', t: 'https://api.codetabs.com/v1/proxy/?quest={url}'}];
@@ -214,7 +216,7 @@ async function getJSON(u, ms = 8000) {
   } finally { clearTimeout(t); }
 }
 function combos() { // tutte le combinazioni fonte + proxy, in ordine di preferenza
-  const px = cfg.px ? [{n: 'proxy', t: cfg.px}] : [null, ...PUB];
+  const px = cfg.px ? [{n: 'proxy', t: cfg.px}] : [MINE, null, ...PUB];
   const out = [];
   for (const p of px) for (let i = 0; i < SRC.length; i++) out.push({i, p});
   return out;

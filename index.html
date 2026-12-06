@@ -267,7 +267,7 @@ async function poll() {
     } else { st.err = 'nessuna fonte raggiungibile'; st.errs = errs; good = null; wait = 15000; }
     chips();
   } else wait = 1000;
-  pollT = setTimeout(poll, wait);
+  if (!document.hidden) pollT = setTimeout(poll, wait);
 }
 
 // ---------- rotte ----------
@@ -350,12 +350,31 @@ function startGps() {
     chips();
   }, () => { st.gpsErr = true; chips(); }, {enableHighAccuracy: true, maximumAge: 10000});
 }
-async function startCam() {
-  try {
-    const s = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
-    $('#cam').srcObject = s;
-  } catch (e) { st.noCam = true; }
+let camBusy = false, started = false;
+function stopCam() {
+  const v = $('#cam'), s = v.srcObject;
+  if (s) for (const t of s.getTracks()) t.stop();
+  v.srcObject = null;
 }
+async function startCam() {
+  if (camBusy) return; camBusy = true;
+  try {
+    stopCam();
+    const s = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
+    const v = $('#cam'); v.srcObject = s; st.noCam = false;
+    // se il sistema toglie la fotocamera all'app (es. un'altra app la usa), la si riprende
+    for (const t of s.getVideoTracks()) t.addEventListener('ended', () => { if (!document.hidden) setTimeout(startCam, 300); });
+    try { await v.play(); } catch (e) {}
+  } catch (e) { st.noCam = true; }
+  finally { camBusy = false; }
+}
+// uscendo dall'app si spengono fotocamera e aggiornamenti; rientrando ripartono
+document.addEventListener('visibilitychange', () => {
+  if (!started) return;
+  if (document.hidden) { stopCam(); clearTimeout(pollT); }
+  else { startCam(); poll(); }
+});
+addEventListener('pageshow', e => { if (started && e.persisted) { startCam(); poll(); } });
 function chips() {
   const set = (el, ok, txt) => { el.className = 'chip ' + (ok ? 'ok' : 'ko'); el.innerHTML = txt; };
   set($('#cGps'), st.lat != null, st.lat != null ? `GPS <b>±${Math.round(st.acc || 0)} m</b>` : (st.gpsErr ? 'GPS negato' : 'GPS…'));
@@ -490,6 +509,7 @@ $('#bClose').addEventListener('click', () => { $('#set').classList.add('hide'); 
 $('#go').addEventListener('click', async () => {
   await startSensors();
   $('#start').classList.add('hide'); $('#app').classList.remove('hide');
+  started = true;
   startGps(); startCam(); chips(); poll(); requestAnimationFrame(frame);
 });
 }
